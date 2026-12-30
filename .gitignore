@@ -1,4 +1,7 @@
 *.json
-./venv/
+./venv
+*.bak
+/
 venv/
 ./venv
+*.bak
