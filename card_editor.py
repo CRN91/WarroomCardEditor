@@ -2251,12 +2251,41 @@ if HAVE_TK:
             self.config(menu=menubar)
             self.bind("<Control-s>", lambda _event: self._save())
             self.bind("<Control-o>", lambda _event: self._open_dialog())
+            self.bind("<Control-z>", lambda _event: self._undo())
+            self.bind("<Control-y>", lambda _event: self._redo())
             self.bind("<Control-d>", lambda _event: self._dup_card())
             self.bind("<Control-g>", lambda _event: self._story_graph())
             self.bind("<Control-1>", lambda _event: self._new_card("intel"))
             self.bind("<Control-2>", lambda _event: self._new_card("event"))
             self.bind("<Control-3>", lambda _event: self._new_card("decision"))
             self.bind("<F5>", lambda _event: self._validate())
+            self._bind_text_shortcuts()
+
+        def _bind_text_shortcuts(self):
+            def select_all(event):
+                widget = event.widget
+                if isinstance(widget, tk.Text):
+                    widget.tag_add("sel", "1.0", "end-1c")
+                    widget.mark_set("insert", "end-1c")
+                    widget.see("insert")
+                else:
+                    widget.selection_range(0, "end")
+                    widget.icursor("end")
+                return "break"
+
+            def trigger_virtual(event, virtual_name):
+                event.widget.event_generate(virtual_name)
+                return "break"
+
+            for widget_class in ("Text", "Entry", "TEntry", "TCombobox"):
+                for key in ("<Control-a>", "<Control-A>"):
+                    self.bind_class(widget_class, key, select_all)
+                for key in ("<Control-c>", "<Control-C>"):
+                    self.bind_class(widget_class, key, lambda event: trigger_virtual(event, "<<Copy>>"))
+                for key in ("<Control-x>", "<Control-X>"):
+                    self.bind_class(widget_class, key, lambda event: trigger_virtual(event, "<<Cut>>"))
+                for key in ("<Control-v>", "<Control-V>"):
+                    self.bind_class(widget_class, key, lambda event: trigger_virtual(event, "<<Paste>>"))
 
         # ---- undo / dirty tracking ----
         def _push_undo(self):
@@ -2432,7 +2461,7 @@ if HAVE_TK:
 
             prompt_box = ttk.LabelFrame(text_pane, text="Card Text", padding=6)
             prompt_box.grid(row=0, column=0, sticky="nsew", padx=(0, 4))
-            self.txt = tk.Text(prompt_box, height=5, wrap="word")
+            self.txt = tk.Text(prompt_box, height=5, wrap="word", undo=True)
             PlaceholderBar(prompt_box, self.txt).pack(fill="x", pady=(0, 4))
             self.txt.pack(fill="both", expand=True)
             self.txt.bind("<KeyRelease>", lambda _event: self._refresh_live_preview())
@@ -2480,7 +2509,7 @@ if HAVE_TK:
             top.pack(fill="x", pady=(0, 4))
             ttk.Label(top, text="Edit the selected card directly as JSON:", foreground="#666").pack(side="left")
             ttk.Button(top, text="Apply JSON to Card", command=self._apply_raw_tab).pack(side="right")
-            self.raw_card_text = tk.Text(parent, wrap="none", font=("Courier", 10))
+            self.raw_card_text = tk.Text(parent, wrap="none", font=("Courier", 10), undo=True)
             self.raw_card_text.pack(fill="both", expand=True)
 
         def _rebuild_schedule_row(self, is_mandatory):
