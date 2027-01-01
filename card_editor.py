@@ -104,7 +104,7 @@ UNIT_STAT_NAMES = [
 ]
 STAT_OPERATORS = [">=", "<=", "!=", "==", ">", "<"]
 
-ACTION_TYPES = ["spawn", "tag", "untag", "modify_unit", "modify_hex"]
+ACTION_TYPES = ["spawn", "tag", "untag", "modify_unit", "modify_hex", "intel_marker"]
 
 GLOBAL_PLACEHOLDERS = ["week"]
 UNIT_PLACEHOLDERS = [
@@ -419,6 +419,15 @@ def action_summary(action):
         if action.get("remove_tag"):
             ops.append(f"-tag '{action['remove_tag']}'")
         return f"modify_hex ({', '.join(loc_parts)}): {', '.join(ops) or '(no tag change)'}"
+    if action_type == "intel_marker":
+        unit_label = action.get("unit_type") or "any enemy"
+        turns = action.get("turns", 5)
+        if action.get("fake"):
+            near_str = format_near_value(action.get("near", "random fogged hex"))
+            return f"intel_marker (FAKE): {unit_label} near {near_str} ({turns}w)"
+        inaccuracy = int(parse_number(action.get("inaccuracy", 0), 0))
+        acc_str = "exact" if inaccuracy <= 0 else f"±{inaccuracy} hex"
+        return f"intel_marker: {unit_label} ({acc_str}, {turns}w)"
     return f"{action_type}: {json.dumps(action)}"
 
 
@@ -829,6 +838,10 @@ class Deck:
                     near_val = action.get("near")
                     if isinstance(near_val, str) and near_val not in HEX_NEAR_PRESETS and near_val.strip():
                         info["req_hex_tags"].add(near_val.strip())
+                elif action_type == "intel_marker":
+                    near_val = action.get("near")
+                    if isinstance(near_val, str) and near_val not in SPAWN_NEAR_PRESETS and near_val.strip():
+                        info["req_hex_tags"].add(near_val.strip())
 
         return info
 
@@ -1075,6 +1088,14 @@ class Deck:
                         issues.append(("warn", f"'{cid}': modify_hex in {where} sets neither 'tag' nor 'remove_tag'."))
                     if action.get("near") == "active_unit" and not has_target_unit:
                         issues.append(("warn", f"'{cid}': modify_hex uses near='active_unit' without 'target_unit' on card."))
+                elif action_type == "intel_marker":
+                    unit_type = action.get("unit_type", "")
+                    if unit_type and unit_type not in UNIT_TYPES:
+                        issues.append(("warn", f"'{cid}': intel_marker has unknown unit_type '{unit_type}' in {where}."))
+                    if "inaccuracy" in action and (parse_optional_int(action["inaccuracy"]) is None or int(parse_number(action["inaccuracy"], -1)) < 0):
+                        issues.append(("warn", f"'{cid}': intel_marker 'inaccuracy' must be >= 0 in {where}."))
+                    if "turns" in action and (parse_optional_int(action["turns"]) is None or int(parse_number(action["turns"], 0)) < 1):
+                        issues.append(("warn", f"'{cid}': intel_marker 'turns' must be >= 1 in {where}."))
 
         def validate_outcomes(cid, outcomes, has_target_unit, is_mandatory, where):
             if not isinstance(outcomes, list):
@@ -1650,6 +1671,7 @@ if HAVE_TK:
                 "untag": {"type": "untag", "tag": ""},
                 "modify_unit": {"type": "modify_unit"},
                 "modify_hex": {"type": "modify_hex", "near": "active_unit"},
+                "intel_marker": {"type": "intel_marker", "inaccuracy": 0},
             }
             self._current = defaults.get(new_type, {"type": new_type})
             self._rebuild()
@@ -1794,6 +1816,33 @@ if HAVE_TK:
                 ttk.Label(form, text="remove_tag").grid(row=2, column=0, sticky="e", padx=4, pady=3)
                 ttk.Combobox(form, textvariable=self.hex_rem_tag_var, values=known_hex_tags).grid(row=2, column=1, sticky="ew", padx=4, pady=3)
 
+            elif action_type == "intel_marker":
+                self.intel_fake_var = tk.BooleanVar(value=bool(data.get("fake", False)))
+                ttk.Checkbutton(
+                    form, text="fake / decoy sighting (places ghost even if no enemy is there)",
+                    variable=self.intel_fake_var,
+                ).grid(row=0, column=1, columnspan=2, sticky="w", padx=4, pady=3)
+
+                self.intel_unit_type_var = tk.StringVar(value=str(data.get("unit_type", "")))
+                ttk.Label(form, text="unit_type").grid(row=1, column=0, sticky="e", padx=4, pady=3)
+                ttk.Combobox(form, textvariable=self.intel_unit_type_var, values=[""] + UNIT_TYPES, width=16).grid(row=1, column=1, sticky="w", padx=4, pady=3)
+                ttk.Label(form, text="blank = any hidden enemy (or infantry if fake)", foreground="#777").grid(row=1, column=2, sticky="w", padx=4)
+
+                self.intel_inaccuracy_var = tk.StringVar(value=str(data.get("inaccuracy", 0)))
+                ttk.Label(form, text="inaccuracy").grid(row=2, column=0, sticky="e", padx=4, pady=3)
+                ttk.Entry(form, textvariable=self.intel_inaccuracy_var, width=8).grid(row=2, column=1, sticky="w", padx=4, pady=3)
+                ttk.Label(form, text="0 = exact hex, 1 = within 1 hex (ignored if fake)", foreground="#777").grid(row=2, column=2, sticky="w", padx=4)
+
+                self.intel_near_var = tk.StringVar(value=format_near_value(data.get("near", "")))
+                ttk.Label(form, text="near (fake)").grid(row=3, column=0, sticky="e", padx=4, pady=3)
+                ttk.Combobox(form, textvariable=self.intel_near_var, values=[""] + SPAWN_NEAR_PRESETS + known_hex_tags).grid(row=3, column=1, sticky="ew", padx=4, pady=3)
+                ttk.Label(form, text="optional anchor for fake marker (blank = random fogged hex)", foreground="#777").grid(row=3, column=2, sticky="w", padx=4)
+
+                self.intel_turns_var = tk.StringVar(value="" if data.get("turns") is None else str(data.get("turns")))
+                ttk.Label(form, text="turns").grid(row=4, column=0, sticky="e", padx=4, pady=3)
+                ttk.Entry(form, textvariable=self.intel_turns_var, width=8).grid(row=4, column=1, sticky="w", padx=4, pady=3)
+                ttk.Label(form, text="blank = default 5 turns (50% opacity, -10%/turn)", foreground="#777").grid(row=4, column=2, sticky="w", padx=4)
+
         def _edit_unit_target_filter(self):
             res = UnitFilterDialog(self.app, self._filter_target, title="modify_unit Target Filter",
                                    default_team_hint="Player (1) unless team is set", parent=self).result
@@ -1876,6 +1925,21 @@ if HAVE_TK:
                     out["tag"] = self.hex_add_tag_var.get().strip()
                 if self.hex_rem_tag_var.get().strip():
                     out["remove_tag"] = self.hex_rem_tag_var.get().strip()
+
+            elif action_type == "intel_marker":
+                if self.intel_fake_var.get():
+                    out["fake"] = True
+                    near_val = parse_near_value(self.intel_near_var.get())
+                    if near_val != "":
+                        out["near"] = near_val
+                else:
+                    inacc = parse_optional_int(self.intel_inaccuracy_var.get())
+                    out["inaccuracy"] = max(0, inacc) if inacc is not None else 0
+                if self.intel_unit_type_var.get().strip():
+                    out["unit_type"] = self.intel_unit_type_var.get().strip()
+                turns = parse_optional_int(self.intel_turns_var.get())
+                if turns is not None and turns >= 1:
+                    out["turns"] = turns
 
             self.result = out
             self.destroy()
