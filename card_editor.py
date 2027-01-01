@@ -161,23 +161,10 @@ def split_csv(raw_text):
 
 
 def parse_near_value(raw_text):
-    """Parses '[q, r]' into a 2-int list, or returns a stripped string."""
-    if isinstance(raw_text, list):
-        return raw_text
-    text = str(raw_text).strip()
-    if not text:
+    """Returns a stripped anchor string (capital, hex tag, or city name)."""
+    if raw_text is None:
         return ""
-    if text.startswith("[") and text.endswith("]"):
-        try:
-            parsed = json.loads(text)
-            if isinstance(parsed, list) and len(parsed) == 2:
-                return [int(parsed[0]), int(parsed[1])]
-        except Exception:
-            pass
-    coord_match = re.fullmatch(r"([-+]?\d+)\s*,\s*([-+]?\d+)", text)
-    if coord_match:
-        return [int(coord_match.group(1)), int(coord_match.group(2))]
-    return text
+    return str(raw_text).strip()
 
 
 def format_near_value(value):
@@ -263,6 +250,9 @@ def clean_outcome_dict(outcome):
 
 def clean_choice_dict(choice):
     out = {"label": str(choice.get("label", ""))}
+    cost_val = parse_optional_int(choice.get("cost")) if choice.get("cost") is not None else None
+    if cost_val is not None and cost_val > 0:
+        out["cost"] = cost_val
     if choice.get("actions"):
         out["actions"] = list(choice["actions"])
     if choice.get("flags"):
@@ -270,7 +260,7 @@ def clean_choice_dict(choice):
     if choice.get("outcomes"):
         out["outcomes"] = [clean_outcome_dict(item) for item in choice["outcomes"]]
     for extra_key, extra_val in choice.items():
-        if extra_key not in ("label", "actions", "flags", "outcomes") and extra_val not in (None, "", [], {}):
+        if extra_key not in ("label", "cost", "actions", "flags", "outcomes") and extra_val not in (None, "", [], {}):
             out[extra_key] = extra_val
     return out
 
@@ -1070,6 +1060,8 @@ class Deck:
                 elif action_type == "spawn":
                     if action.get("unit") not in UNIT_TYPES:
                         issues.append(("error", f"'{cid}': spawn action has unknown unit '{action.get('unit')}' in {where}."))
+                    if isinstance(action.get("near"), list):
+                        issues.append(("warn", f"'{cid}': spawn action uses hardcoded [q, r] coordinates in {where} (maps are randomly generated)."))
                 elif action_type in ("tag", "untag"):
                     if not str(action.get("tag", "")).strip():
                         issues.append(("error", f"'{cid}': {action_type} action missing 'tag' in {where}."))
@@ -1084,6 +1076,8 @@ class Deck:
                     elif isinstance(target, dict):
                         validate_filter(cid, target, f"{where} modify_unit.target")
                 elif action_type == "modify_hex":
+                    if "hex" in action:
+                        issues.append(("warn", f"'{cid}': modify_hex uses hardcoded [q, r] 'hex' in {where} (maps are randomly generated)."))
                     if not action.get("tag") and not action.get("remove_tag"):
                         issues.append(("warn", f"'{cid}': modify_hex in {where} sets neither 'tag' nor 'remove_tag'."))
                     if action.get("near") == "active_unit" and not has_target_unit:
@@ -1210,6 +1204,10 @@ class Deck:
                             issues.append(("warn", f"'{cid}': {ch_where} has an empty label."))
                         else:
                             validate_placeholders(cid, choice["label"], has_target_unit, is_mandatory, ch_where)
+                        if "cost" in choice:
+                            parsed_cost = parse_optional_int(choice["cost"])
+                            if parsed_cost is None or parsed_cost < 0:
+                                issues.append(("warn", f"'{cid}': {ch_where} has invalid cost '{choice['cost']}' (expected integer >= 0)."))
                         if "effects" in choice:
                             issues.append(("error", f"'{cid}': {ch_where} uses legacy 'effects' instead of 'actions'."))
                         if choice.get("actions"):
@@ -1711,7 +1709,7 @@ if HAVE_TK:
                 self.near_var = tk.StringVar(value=format_near_value(data.get("near", "player_capital")))
                 ttk.Label(form, text="near").grid(row=2, column=0, sticky="e", padx=4, pady=3)
                 ttk.Combobox(form, textvariable=self.near_var, values=SPAWN_NEAR_PRESETS + known_hex_tags).grid(row=2, column=1, sticky="ew", padx=4, pady=3)
-                ttk.Label(form, text="capital, hex tag, city name, or [q, r]", foreground="#777").grid(row=2, column=2, sticky="w", padx=4)
+                ttk.Label(form, text="capital, hex tag, or city name", foreground="#777").grid(row=2, column=2, sticky="w", padx=4)
 
                 self.unit_name_var = tk.StringVar(value=str(data.get("unit_name") or data.get("name") or ""))
                 ttk.Label(form, text="unit_name").grid(row=3, column=0, sticky="e", padx=4, pady=3)
@@ -1786,28 +1784,16 @@ if HAVE_TK:
                                 variable=self.kill_var).grid(row=2, column=1, sticky="w", padx=4, pady=3)
 
             elif action_type == "modify_hex":
-                has_exact_coords = isinstance(data.get("hex"), list)
-                self.hex_mode_var = tk.StringVar(value="coords" if has_exact_coords else "near")
                 self.hex_near_var = tk.StringVar(value=str(data.get("near", "active_unit")))
-                self.hex_coords_var = tk.StringVar(value=format_near_value(data.get("hex", [0, 0])))
                 self.hex_exact_var = tk.BooleanVar(value=bool(data.get("exact", False)))
 
-                ttk.Label(form, text="hex location").grid(row=0, column=0, sticky="ne", padx=4, pady=3)
-                loc_box = ttk.Frame(form)
-                loc_box.grid(row=0, column=1, sticky="ew", padx=4, pady=3)
-
-                near_row = ttk.Frame(loc_box)
-                near_row.pack(fill="x", pady=2)
-                ttk.Radiobutton(near_row, text="Near anchor:", value="near", variable=self.hex_mode_var).pack(side="left")
+                ttk.Label(form, text="near anchor").grid(row=0, column=0, sticky="e", padx=4, pady=3)
+                near_row = ttk.Frame(form)
+                near_row.grid(row=0, column=1, sticky="ew", padx=4, pady=3)
                 ttk.Combobox(near_row, textvariable=self.hex_near_var,
-                             values=[""] + HEX_NEAR_PRESETS + known_hex_tags, width=20).pack(side="left", padx=6)
+                             values=[""] + HEX_NEAR_PRESETS + known_hex_tags, width=20).pack(side="left")
                 ttk.Checkbutton(near_row, text="exact anchor hex (not adjacent empty)",
-                                variable=self.hex_exact_var).pack(side="left", padx=4)
-
-                coord_row = ttk.Frame(loc_box)
-                coord_row.pack(fill="x", pady=2)
-                ttk.Radiobutton(coord_row, text="Exact axial [q, r]:", value="coords", variable=self.hex_mode_var).pack(side="left")
-                ttk.Entry(coord_row, textvariable=self.hex_coords_var, width=14).pack(side="left", padx=6)
+                                variable=self.hex_exact_var).pack(side="left", padx=8)
 
                 self.hex_add_tag_var = tk.StringVar(value=str(data.get("tag", "")))
                 self.hex_rem_tag_var = tk.StringVar(value=str(data.get("remove_tag", "")))
@@ -1910,17 +1896,10 @@ if HAVE_TK:
                     out["resources"] = res_delta
 
             elif action_type == "modify_hex":
-                if self.hex_mode_var.get() == "coords":
-                    coords = parse_near_value(self.hex_coords_var.get())
-                    if not (isinstance(coords, list) and len(coords) == 2):
-                        messagebox.showwarning("Invalid coordinates", "Enter axial coordinates like [0, 1].", parent=self)
-                        return
-                    out["hex"] = coords
-                else:
-                    if self.hex_near_var.get().strip():
-                        out["near"] = self.hex_near_var.get().strip()
-                    if self.hex_exact_var.get():
-                        out["exact"] = True
+                if self.hex_near_var.get().strip():
+                    out["near"] = self.hex_near_var.get().strip()
+                if self.hex_exact_var.get():
+                    out["exact"] = True
                 if self.hex_add_tag_var.get().strip():
                     out["tag"] = self.hex_add_tag_var.get().strip()
                 if self.hex_rem_tag_var.get().strip():
@@ -2719,6 +2698,14 @@ if HAVE_TK:
 
             PlaceholderBar(box, label_entry, compact=True).pack(fill="x", pady=(2, 4))
 
+            cost_row = ttk.Frame(box)
+            cost_row.pack(fill="x", pady=2)
+            ttk.Label(cost_row, text="cost:", width=9).pack(side="left")
+            cost_var = tk.StringVar(value="" if not choice.get("cost") else str(choice["cost"]))
+            cost_var.trace_add("write", lambda *_: self._refresh_live_preview())
+            ttk.Entry(cost_row, textvariable=cost_var, width=10).pack(side="left")
+            ttk.Label(cost_row, text="capital resources (greyed out in-game if player can't afford)", foreground="#777").pack(side="left", padx=6)
+
             flag_row = ttk.Frame(box)
             flag_row.pack(fill="x", pady=2)
             ttk.Label(flag_row, text="flags:", width=9).pack(side="left")
@@ -2756,6 +2743,7 @@ if HAVE_TK:
 
             self._choice_widgets.append({
                 "label_var": label_var,
+                "cost_var": cost_var,
                 "flags_bar": flags_bar,
                 "actions_ed": actions_ed,
                 "outcomes_ed": outcomes_ed,
@@ -2794,6 +2782,9 @@ if HAVE_TK:
                 choices = []
                 for cw in self._choice_widgets:
                     ch = {"label": cw["label_var"].get()}
+                    cost_val = parse_optional_int(cw["cost_var"].get())
+                    if cost_val is not None and cost_val > 0:
+                        ch["cost"] = cost_val
                     ch_actions = cw["actions_ed"].get_items()
                     ch_flags = cw["flags_bar"].get_flags()
                     ch_outcomes = cw["outcomes_ed"].get_items()
@@ -2885,7 +2876,9 @@ if HAVE_TK:
             if card_type == "decision":
                 for idx, cw in enumerate(self._choice_widgets):
                     lbl = render_preview_text(cw["label_var"].get() or f"Choice {idx + 1}", female=female)
-                    ttk.Button(self.preview_choices_frame, text=f"[{idx + 1}] {lbl}").pack(fill="x", pady=1)
+                    cost_val = parse_optional_int(cw["cost_var"].get())
+                    cost_suffix = f" (Cost: {cost_val})" if (cost_val is not None and cost_val > 0) else ""
+                    ttk.Button(self.preview_choices_frame, text=f"[{idx + 1}] {lbl}{cost_suffix}").pack(fill="x", pady=1)
 
         # ---- choice manipulation ----
         def _add_choice(self):
