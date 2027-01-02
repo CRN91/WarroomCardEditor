@@ -261,6 +261,8 @@ def clean_choice_dict(choice):
     cost_val = parse_optional_int(choice.get("cost")) if choice.get("cost") is not None else None
     if cost_val is not None and cost_val > 0:
         out["cost"] = cost_val
+    if choice.get("requires"):
+        out["requires"] = [str(item).strip() for item in choice["requires"] if str(item).strip()]
     if choice.get("actions"):
         out["actions"] = list(choice["actions"])
     if choice.get("flags"):
@@ -268,7 +270,7 @@ def clean_choice_dict(choice):
     if choice.get("outcomes"):
         out["outcomes"] = [clean_outcome_dict(item) for item in choice["outcomes"]]
     for extra_key, extra_val in choice.items():
-        if extra_key not in ("label", "cost", "actions", "flags", "outcomes") and extra_val not in (None, "", [], {}):
+        if extra_key not in ("label", "cost", "requires", "actions", "flags", "outcomes") and extra_val not in (None, "", [], {}):
             out[extra_key] = extra_val
     return out
 
@@ -2783,6 +2785,12 @@ if HAVE_TK:
             ttk.Entry(cost_row, textvariable=cost_var, width=10).pack(side="left")
             ttk.Label(cost_row, text="capital resources (greyed out in-game if player can't afford)", foreground="#777").pack(side="left", padx=6)
 
+            req_row = ttk.Frame(box)
+            req_row.pack(fill="x", pady=2)
+            ttk.Label(req_row, text="requires:", width=9).pack(side="left")
+            requires_bar = FlagBarWidget(req_row, self, allow_age=True, initial=choice.get("requires") or [])
+            requires_bar.pack(side="left", fill="x", expand=True)
+
             flag_row = ttk.Frame(box)
             flag_row.pack(fill="x", pady=2)
             ttk.Label(flag_row, text="flags:", width=9).pack(side="left")
@@ -2821,6 +2829,7 @@ if HAVE_TK:
             self._choice_widgets.append({
                 "label_var": label_var,
                 "cost_var": cost_var,
+                "requires_bar": requires_bar,
                 "flags_bar": flags_bar,
                 "actions_ed": actions_ed,
                 "outcomes_ed": outcomes_ed,
@@ -2866,6 +2875,9 @@ if HAVE_TK:
                     cost_val = parse_optional_int(cw["cost_var"].get())
                     if cost_val is not None and cost_val > 0:
                         ch["cost"] = cost_val
+                    ch_requires = cw["requires_bar"].get_flags()
+                    if ch_requires:
+                        ch["requires"] = ch_requires
                     ch_actions = cw["actions_ed"].get_items()
                     ch_flags = cw["flags_bar"].get_flags()
                     ch_outcomes = cw["outcomes_ed"].get_items()
