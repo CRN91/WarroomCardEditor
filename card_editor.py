@@ -56,7 +56,15 @@ TEAM_OPTIONS = [
 ]
 
 SPAWN_NEAR_PRESETS = ["player_capital", "enemy_capital"]
-HEX_NEAR_PRESETS = ["active_unit", "player_capital", "enemy_capital"]
+HEX_NEAR_PRESETS = [
+    "active_unit",
+    "player_capital",
+    "enemy_capital",
+    "enemy_territory",
+    "enemy_border",
+    "allied_territory",
+    "allied_border",
+]
 UNIT_TARGET_PRESETS = ["active_unit", "player_capital", "enemy_capital"]
 
 NEAR_PIECE_OPTIONS = [
@@ -282,6 +290,8 @@ def clean_card_dict(card, is_mandatory=False):
         out["base_weight"] = weight_val
         if bool(card.get("repeatable", False)):
             out["repeatable"] = True
+        if bool(card.get("supplementary", False)):
+            out["supplementary"] = True
 
     if card.get("requires"):
         out["requires"] = [str(item).strip() for item in card["requires"] if str(item).strip()]
@@ -306,7 +316,7 @@ def clean_card_dict(card, is_mandatory=False):
         out["outcomes"] = [clean_outcome_dict(item) for item in card["outcomes"]]
 
     known_keys = {
-        "id", "week", "type", "base_weight", "repeatable", "requires", "target_unit",
+        "id", "week", "type", "base_weight", "repeatable", "supplementary", "requires", "target_unit",
         "text", "choices", "actions", "flags", "outcomes",
     }
     for extra_key, extra_val in card.items():
@@ -2529,6 +2539,7 @@ if HAVE_TK:
             self.v_week = tk.StringVar(value="0")
             self.v_weight = tk.StringVar(value="1")
             self.v_repeatable = tk.BooleanVar(value=False)
+            self.v_supplementary = tk.BooleanVar(value=False)
 
             row0 = ttk.Frame(header)
             row0.grid(row=0, column=0, columnspan=2, sticky="ew")
@@ -2630,9 +2641,14 @@ if HAVE_TK:
                     ).pack(side="left", padx=1)
                 ttk.Checkbutton(
                     self.schedule_frame,
-                    text="repeatable (stays in deck)",
+                    text="repeatable",
                     variable=self.v_repeatable,
-                ).pack(side="left", padx=8)
+                ).pack(side="left", padx=6)
+                ttk.Checkbutton(
+                    self.schedule_frame,
+                    text="supplementary",
+                    variable=self.v_supplementary,
+                ).pack(side="left", padx=4)
                 cycle_hint = {"intel": "week % 3 == 0", "event": "week % 3 == 1", "decision": "week % 3 == 2"}.get(
                     self.v_type.get(), ""
                 )
@@ -2657,6 +2673,7 @@ if HAVE_TK:
             self.v_week.set(str(card.get("week", 0)))
             self.v_weight.set(str(card.get("base_weight", 1)))
             self.v_repeatable.set(bool(card.get("repeatable", False)))
+            self.v_supplementary.set(bool(card.get("supplementary", False)))
             self._rebuild_schedule_row(is_mandatory)
 
             self.txt.delete("1.0", "end")
@@ -2833,6 +2850,8 @@ if HAVE_TK:
                 updated["base_weight"] = parse_number(self.v_weight.get(), 1)
                 if self.v_repeatable.get():
                     updated["repeatable"] = True
+                if self.v_supplementary.get():
+                    updated["supplementary"] = True
 
             req_flags = self.requires_bar.get_flags()
             if req_flags:
