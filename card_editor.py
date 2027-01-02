@@ -280,6 +280,8 @@ def clean_card_dict(card, is_mandatory=False):
     if not is_mandatory:
         weight_val = parse_number(card.get("base_weight", 1), 1)
         out["base_weight"] = weight_val
+        if bool(card.get("repeatable", False)):
+            out["repeatable"] = True
 
     if card.get("requires"):
         out["requires"] = [str(item).strip() for item in card["requires"] if str(item).strip()]
@@ -304,7 +306,7 @@ def clean_card_dict(card, is_mandatory=False):
         out["outcomes"] = [clean_outcome_dict(item) for item in card["outcomes"]]
 
     known_keys = {
-        "id", "week", "type", "base_weight", "requires", "target_unit",
+        "id", "week", "type", "base_weight", "repeatable", "requires", "target_unit",
         "text", "choices", "actions", "flags", "outcomes",
     }
     for extra_key, extra_val in card.items():
@@ -1375,8 +1377,9 @@ if HAVE_TK:
 
     class FlagBarWidget(ttk.Frame):
         """
-        Fast inline flag list editor: direct comma-separated entry PLUS a quick-add
-        dropdown populated with existing world flags, `!` toggle, and optional `:weeks` age.
+        Intuitive multi-flag editor: active flags appear as removable chips on top,
+        with a single add bar below (type or pick a flag, optional `!` toggle, optional `:weeks`,
+        press Enter or click `+ Add Flag`).
         """
 
         def __init__(self, parent, app, allow_age=False, initial=None, on_change=None):
@@ -1384,58 +1387,108 @@ if HAVE_TK:
             self.app = app
             self.allow_age = allow_age
             self.on_change = on_change
+            self._flags = [str(item).strip() for item in (initial or []) if str(item).strip()]
 
-            self.entry_var = tk.StringVar(value=", ".join(initial or []))
-            entry = ttk.Entry(self, textvariable=self.entry_var)
-            entry.grid(row=0, column=0, sticky="ew", padx=(0, 6))
-            if on_change:
-                self.entry_var.trace_add("write", lambda *_: on_change())
+            # Row 0: active flag chips
+            self.chips_frame = ttk.Frame(self)
+            self.chips_frame.grid(row=0, column=0, sticky="ew", pady=(0, 3))
 
-            quick = ttk.Frame(self)
-            quick.grid(row=0, column=1, sticky="e")
-
-            self.invert_var = tk.BooleanVar(value=False)
-            invert_label = "! (NOT)" if allow_age else "! (clear)"
-            ttk.Checkbutton(quick, text=invert_label, variable=self.invert_var).pack(side="left", padx=2)
+            # Row 1: single add-flag bar
+            add_row = ttk.Frame(self)
+            add_row.grid(row=1, column=0, sticky="ew")
 
             self.pick_var = tk.StringVar()
-            self.combo = ttk.Combobox(quick, textvariable=self.pick_var, width=15,
+            self.combo = ttk.Combobox(add_row, textvariable=self.pick_var, width=20,
                                       postcommand=self._refresh_dropdown)
-            self.combo.pack(side="left", padx=2)
+            self.combo.pack(side="left", fill="x", expand=True, padx=(0, 4))
+            self.combo.bind("<Return>", lambda _event: self._append_flag())
+
+            self.invert_var = tk.BooleanVar(value=False)
+            invert_label = "NOT (!)" if allow_age else "Clear (!)"
+            ttk.Checkbutton(add_row, text=invert_label, variable=self.invert_var).pack(side="left", padx=2)
 
             self.age_var = tk.StringVar()
             if allow_age:
-                ttk.Label(quick, text=":w").pack(side="left")
-                ttk.Entry(quick, textvariable=self.age_var, width=4).pack(side="left", padx=2)
+                ttk.Label(add_row, text="Age:").pack(side="left", padx=(4, 1))
+                age_entry = ttk.Entry(add_row, textvariable=self.age_var, width=4)
+                age_entry.pack(side="left", padx=(0, 2))
+                age_entry.bind("<Return>", lambda _event: self._append_flag())
+                ttk.Label(add_row, text="w").pack(side="left", padx=(0, 4))
 
-            ttk.Button(quick, text="+ Flag", width=7, command=self._append_flag).pack(side="left", padx=2)
+            ttk.Button(add_row, text="+ Add Flag", width=10, command=self._append_flag).pack(side="left", padx=2)
             self.columnconfigure(0, weight=1)
+            self._render_chips()
 
         def _refresh_dropdown(self):
             self.combo["values"] = self.app.deck.all_world_flags()
 
+        def _build_pending_tokens(self):
+            raw = self.pick_var.get().strip()
+            if not raw:
+                return []
+            tokens = []
+            for part in split_csv(raw):
+                has_bang = part.startswith("!")
+                flag_name = part.lstrip("!").strip()
+                if not flag_name:
+                    continue
+                inverted = has_bang or self.invert_var.get()
+                token = ("!" if inverted else "") + flag_name
+                if self.allow_age and ":" not in token and self.age_var.get().strip():
+                    age_val = parse_optional_int(self.age_var.get())
+                    if age_val is not None and age_val > 0:
+                        token += f":{age_val}"
+                tokens.append(token)
+            return tokens
+
         def _append_flag(self):
-            flag_name = self.pick_var.get().strip().lstrip("!")
-            if not flag_name:
-                return
-            token = ("!" if self.invert_var.get() else "") + flag_name
-            if self.allow_age and self.age_var.get().strip():
-                age_val = parse_optional_int(self.age_var.get())
-                if age_val is not None and age_val > 0:
-                    token += f":{age_val}"
-            current = self.get_flags()
-            if token not in current:
-                current.append(token)
-                self.set_flags(current)
+            added = False
+            for token in self._build_pending_tokens():
+                if token not in self._flags:
+                    self._flags.append(token)
+                    added = True
             self.pick_var.set("")
             self.invert_var.set(False)
             self.age_var.set("")
+            if added:
+                self._render_chips()
+                if self.on_change:
+                    self.on_change()
+            self.combo.focus_set()
+
+        def _remove_flag(self, token):
+            if token in self._flags:
+                self._flags.remove(token)
+                self._render_chips()
+                if self.on_change:
+                    self.on_change()
+
+        def _render_chips(self):
+            for child in self.chips_frame.winfo_children():
+                child.destroy()
+            if not self._flags:
+                ttk.Label(self.chips_frame, text="(no flags)", foreground="#888").pack(side="left")
+                return
+            for token in self._flags:
+                ttk.Button(
+                    self.chips_frame,
+                    text=f"{token}  ×",
+                    command=lambda flag_token=token: self._remove_flag(flag_token),
+                ).pack(side="left", padx=(0, 4), pady=1)
 
         def set_flags(self, flags):
-            self.entry_var.set(", ".join(str(item) for item in (flags or [])))
+            self._flags = [str(item).strip() for item in (flags or []) if str(item).strip()]
+            self.pick_var.set("")
+            self.invert_var.set(False)
+            self.age_var.set("")
+            self._render_chips()
 
         def get_flags(self):
-            return split_csv(self.entry_var.get())
+            result = list(self._flags)
+            for token in self._build_pending_tokens():
+                if token not in result:
+                    result.append(token)
+            return result
 
 
     class PlaceholderBar(ttk.Frame):
@@ -2475,6 +2528,7 @@ if HAVE_TK:
             self.v_set = tk.StringVar()
             self.v_week = tk.StringVar(value="0")
             self.v_weight = tk.StringVar(value="1")
+            self.v_repeatable = tk.BooleanVar(value=False)
 
             row0 = ttk.Frame(header)
             row0.grid(row=0, column=0, columnspan=2, sticky="ew")
@@ -2574,14 +2628,19 @@ if HAVE_TK:
                         self.schedule_frame, text=str(preset), width=4,
                         command=lambda val=preset: self.v_weight.set(str(val)),
                     ).pack(side="left", padx=1)
+                ttk.Checkbutton(
+                    self.schedule_frame,
+                    text="repeatable (stays in deck)",
+                    variable=self.v_repeatable,
+                ).pack(side="left", padx=8)
                 cycle_hint = {"intel": "week % 3 == 0", "event": "week % 3 == 1", "decision": "week % 3 == 2"}.get(
                     self.v_type.get(), ""
                 )
                 ttk.Label(
                     self.schedule_frame,
-                    text=f"Relative draw weight ({cycle_hint}). Higher = more likely.",
+                    text=f"({cycle_hint})",
                     foreground="#666",
-                ).pack(side="left", padx=8)
+                ).pack(side="left", padx=4)
 
         # ---- loading & committing a card ----
         def _load_card(self, card_id):
@@ -2597,6 +2656,7 @@ if HAVE_TK:
             self.v_set.set(set_id)
             self.v_week.set(str(card.get("week", 0)))
             self.v_weight.set(str(card.get("base_weight", 1)))
+            self.v_repeatable.set(bool(card.get("repeatable", False)))
             self._rebuild_schedule_row(is_mandatory)
 
             self.txt.delete("1.0", "end")
@@ -2771,6 +2831,8 @@ if HAVE_TK:
                 updated["week"] = int(parse_number(self.v_week.get(), 0))
             else:
                 updated["base_weight"] = parse_number(self.v_weight.get(), 1)
+                if self.v_repeatable.get():
+                    updated["repeatable"] = True
 
             req_flags = self.requires_bar.get_flags()
             if req_flags:
@@ -2982,6 +3044,8 @@ if HAVE_TK:
             badges = []
             if set_id == MANDATORY_SET and "week" in card:
                 badges.append(f"w{card['week']}")
+            if card.get("repeatable"):
+                badges.append("🔁")
             if card.get("target_unit"):
                 badges.append("🎯")
             if card.get("requires"):
